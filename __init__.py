@@ -53,9 +53,33 @@ DEFAULT_CONFIG = {
 	"blacklist": "bedroom.mp4,example_image.jpg,groceries.jpg,image.png"
 }
 
-config_lock = threading.RLock()
-protected_files_lock = threading.RLock()
-protected_files_by_client = {}
+RUNTIME_STATE_ATTRIBUTE = "_temp_file_cleaner_runtime"
+
+
+def get_runtime_state():
+	"""The state every copy of this module in the process shares.
+
+	A reloader (ComfyUI Manager, a hot-reload extension) executes this file
+	again, so module globals would give the new copy an empty protection table
+	and its own cleanup thread - and that thread would then clean files the open
+	workflows still reference. PromptServer.instance is the one object that lasts
+	for the whole process, so it holds the shared state.
+	"""
+	runtime_state = getattr(PromptServer.instance, RUNTIME_STATE_ATTRIBUTE, None)
+	if runtime_state is None:
+		runtime_state = {
+			"config": None,
+			"config_lock": threading.RLock(),
+			"protected_files_by_client": {},
+			"protected_files_lock": threading.RLock(),
+			"cleanup_thread": None
+		}
+		setattr(PromptServer.instance, RUNTIME_STATE_ATTRIBUTE, runtime_state)
+
+	return runtime_state
+
+
+RUNTIME_STATE = get_runtime_state()
 
 
 def log_message(message, enabled = True):
@@ -239,7 +263,7 @@ def load_config():
 	return normalized_config
 
 
-config = load_config()
+RUNTIME_STATE["config"] = load_config()
 
 
 def build_placeholder_png(size = PLACEHOLDER_SIZE, gray = PLACEHOLDER_GRAY):
@@ -282,31 +306,29 @@ ensure_placeholder_image()
 
 
 def get_config_snapshot():
-	with config_lock:
-		return dict(config)
+	with RUNTIME_STATE["config_lock"]:
+		return dict(RUNTIME_STATE["config"])
 
 
 def update_config(new_config):
-	global config
-
 	merged_config = get_config_snapshot()
 	merged_config.update(new_config)
 	normalized_config = normalize_config(merged_config)
 
-	with config_lock:
+	with RUNTIME_STATE["config_lock"]:
 		write_config(normalized_config)
-		config = normalized_config
+		RUNTIME_STATE["config"] = normalized_config
 
 	return dict(normalized_config)
 
 
 # API endpoints for settings
-@PromptServer.instance.routes.get("/temp_file_cleaner/settings")
+@PromptServer.instance.routes.get("/api/temp_file_cleaner/settings")
 async def get_settings(request):
 	return web.json_response(get_config_snapshot())
 
 
-@PromptServer.instance.routes.post("/temp_file_cleaner/settings")
+@PromptServer.instance.routes.post("/api/temp_file_cleaner/settings")
 async def set_settings(request):
 	data = None
 
@@ -371,11 +393,11 @@ def update_client_protected_files(client_id, file_references, owner_id = ""):
 		if protected_path:
 			protected_paths.add(protected_path)
 
-	with protected_files_lock:
+	with RUNTIME_STATE["protected_files_lock"]:
 		if protected_paths:
-			protected_files_by_client[client_id] = (time.monotonic(), protected_paths)
+			RUNTIME_STATE["protected_files_by_client"][client_id] = (time.monotonic(), protected_paths)
 		else:
-			protected_files_by_client.pop(client_id, None)
+			RUNTIME_STATE["protected_files_by_client"].pop(client_id, None)
 
 
 def get_missing_file_references(file_references, owner_id = ""):
@@ -395,7 +417,7 @@ def get_missing_file_references(file_references, owner_id = ""):
 	return missing_references
 
 
-@PromptServer.instance.routes.post("/temp_file_cleaner/missing-files")
+@PromptServer.instance.routes.post("/api/temp_file_cleaner/missing-files")
 async def report_missing_files(request):
 	try:
 		body = await request.text()
@@ -414,7 +436,7 @@ async def report_missing_files(request):
 	return web.json_response({"status": "ok", "missing": get_missing_file_references(file_references, owner_id)})
 
 
-@PromptServer.instance.routes.post("/temp_file_cleaner/protected-files")
+@PromptServer.instance.routes.post("/api/temp_file_cleaner/protected-files")
 async def set_protected_files(request):
 	try:
 		body = await request.text()
@@ -545,9 +567,9 @@ def get_protected_paths(current_config):
 	now = time.monotonic()
 	protected_paths = set()
 
-	with protected_files_lock:
+	with RUNTIME_STATE["protected_files_lock"]:
 		expired_client_ids = []
-		for client_id, (updated_at, client_paths) in protected_files_by_client.items():
+		for client_id, (updated_at, client_paths) in RUNTIME_STATE["protected_files_by_client"].items():
 			if (now - updated_at) > PROTECTED_FILE_LEASE_SECONDS:
 				expired_client_ids.append(client_id)
 				continue
@@ -555,7 +577,7 @@ def get_protected_paths(current_config):
 			protected_paths.update(client_paths)
 
 		for client_id in expired_client_ids:
-			protected_files_by_client.pop(client_id, None)
+			RUNTIME_STATE["protected_files_by_client"].pop(client_id, None)
 
 	protected_paths.update(get_queue_protected_paths())
 	return protected_paths
@@ -651,9 +673,20 @@ def cleanup_loop():
 			log_message(f"Cleanup cycle failed: {error}", current_config["enable_logging"])
 
 
-# Start the cleanup thread
-thread = threading.Thread(target = cleanup_loop, daemon = True)
-thread.start()
+def start_cleanup_thread():
+	"""Start the one cleanup thread, keeping the one a reload left running."""
+	cleanup_thread = RUNTIME_STATE["cleanup_thread"]
+	if cleanup_thread is not None and cleanup_thread.is_alive():
+		log_message("Cleanup thread is already running, reusing it.", get_config_snapshot()["enable_logging"])
+		return cleanup_thread
+
+	cleanup_thread = threading.Thread(target = cleanup_loop, name = "TempFileCleaner", daemon = True)
+	RUNTIME_STATE["cleanup_thread"] = cleanup_thread
+	cleanup_thread.start()
+	return cleanup_thread
+
+
+start_cleanup_thread()
 
 # No nodes defined
 NODE_CLASS_MAPPINGS = {}

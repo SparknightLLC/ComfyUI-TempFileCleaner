@@ -64,6 +64,8 @@ Comma-delimited list of filenames that should never be cleaned. Blacklist entrie
 
 Protect files selected in `Load Image`, `Load Image (as Mask)`, and `Load Image (from Outputs)` nodes belonging to open workflows. Files referenced by queued or running prompts are also protected. Default: `true`.
 
+The protection table and the cleanup thread belong to the running server, so reloading this pack (ComfyUI Manager, a hot-reload extension) keeps the thread that is already running instead of starting a second one that would clean without the files the frontend reported.
+
 ### repair_missing_files (bool)
 
 Point a node whose image file is gone at `input/temp_file_cleaner_placeholder.png` instead of letting the run fail, and warn about the file that was replaced. Covers `Load Image`, `Load Image (as Mask)`, `Load Image (from Outputs)`, and `Preview Image`. Default: `true`.

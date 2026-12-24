@@ -2,9 +2,9 @@ import { app } from "/scripts/app.js";
 import { api } from "/scripts/api.js";
 
 const EXTENSION_NAME = "comfy.temp_file_cleaner";
-const SETTINGS_ENDPOINT = "/temp_file_cleaner/settings";
-const PROTECTED_FILES_ENDPOINT = "/temp_file_cleaner/protected-files";
-const MISSING_FILES_ENDPOINT = "/temp_file_cleaner/missing-files";
+const SETTINGS_ENDPOINT = "/api/temp_file_cleaner/settings";
+const PROTECTED_FILES_ENDPOINT = "/api/temp_file_cleaner/protected-files";
+const MISSING_FILES_ENDPOINT = "/api/temp_file_cleaner/missing-files";
 const MISSING_MEDIA_STORE_ID = "missingMedia";
 const EXECUTION_ERROR_STORE_ID = "executionError";
 const SETTINGS_PANEL_LABEL = "Temp File Cleaner";
